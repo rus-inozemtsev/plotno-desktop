@@ -1,6 +1,6 @@
 [package]
 name = "plotno-desktop"
-version = "0.1.1"
+version = "0.1.2"
 description = "Shared code of the plotno desktop apps: the sign-in, the global shortcuts and the installation"
 edition = "2024"
 license = "LicenseRef-PolyForm-Strict-1.0.0-with-additional-permissions"
@@ -17,6 +17,7 @@ ureq = { version = "3", features = ["json"] }
 url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = [
   "std",
@@ -29,6 +30,12 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSResponder",
   "NSRunningApplication",
   "NSView",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+  "std",
+  "block2",
+  "CFRunLoop",
+  "objc2",
 ] }
 objc2-foundation = { version = "0.3", default-features = false, features = [
   "std",

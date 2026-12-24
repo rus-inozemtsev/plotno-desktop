@@ -200,9 +200,14 @@ impl Account {
 
     /// Requests the description of the user, such as the name and the email.
     pub fn request_profile<T: DeserializeOwned>(&self) -> Result<T, Error> {
+        self.request_profile_with(&self.access_token()?)
+    }
+
+    /// Requests the description of the user with an access token that the app already has.
+    pub fn request_profile_with<T: DeserializeOwned>(&self, token: &str) -> Result<T, Error> {
         let mut answer = CLIENT
             .get(format!("{}/oauth2/userinfo", self.options.auth_url))
-            .header("authorization", format!("Bearer {}", self.access_token()?))
+            .header("authorization", format!("Bearer {token}"))
             .call()?;
         match answer.status().as_u16() {
             200 => Ok(answer.body_mut().read_json()?),
@@ -440,8 +445,8 @@ fn random_text() -> Result<String, Error> {
     Ok(BASE64_URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// Reads the identifier of the user from an access token.
-fn parse_user_id(token: &str) -> Result<String, Error> {
+/// Reads the identifier of the user from an access token without a check of its signature.
+pub fn parse_user_id(token: &str) -> Result<String, Error> {
     let payload = token.split('.').nth(1).unwrap_or_default();
     let json = BASE64_URL_SAFE_NO_PAD
         .decode(payload)
@@ -653,6 +658,9 @@ mod tests {
 
         assert_eq!(account.user_id(), Ok("user-1".into()));
         let profile: HashMap<String, String> = account.request_profile().unwrap();
+        let token = account.access_token().unwrap();
+        assert_eq!(parse_user_id(&token), Ok("user-1".into()));
+        assert_eq!(account.request_profile_with(&token), Ok(profile.clone()));
         assert_eq!(profile["email"], "a@b.c");
         assert_eq!(server.requests("/oauth2/token").len(), 1);
 

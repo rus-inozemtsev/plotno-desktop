@@ -6,9 +6,12 @@
 //! @see https://ss64.com/mac/ditto.html
 //! @see https://docs.rs/plist/latest/plist/fn.from_bytes.html
 //! @see https://developer.apple.com/documentation/appkit/nsalert
+//! @see https://developer.apple.com/documentation/appkit/nsapplication/delegate
+//! @see https://developer.apple.com/documentation/corefoundation/cfrunloopperformblock(_:_:_:)
 //! @see https://developer.apple.com/documentation/foundation/filemanager/trashitem(at:resultingitemurl:)
 
 use std::{
+    cell::{Cell, RefCell},
     env, fmt, fs,
     path::{Path, PathBuf},
     process::{self, Command},
@@ -16,12 +19,18 @@ use std::{
     time::Duration,
 };
 
-use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{
-    NSAlert, NSAlertSecondButtonReturn, NSApplication, NSApplicationActivationOptions,
-    NSEventModifierFlags, NSRunningApplication,
+use block2::RcBlock;
+use objc2::{
+    DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, rc::Retained,
+    runtime::ProtocolObject, sel,
 };
-use objc2_foundation::{NSFileManager, NSString, NSURL};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication,
+    NSApplicationActivationOptions, NSApplicationDelegate, NSEventModifierFlags,
+    NSRunningApplication,
+};
+use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+use objc2_foundation::{NSArray, NSFileManager, NSObject, NSObjectProtocol, NSString, NSURL};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager};
 
@@ -284,20 +293,111 @@ fn install(bundle: &Path, folder: &Path) -> Result<PathBuf, Failure> {
     result.map(|_| target)
 }
 
+define_class!(
+    /// Delegate that replaces the delegate of the event loop during a question.
+    ///
+    /// - keeps the addresses that the system opens
+    /// - ignores the other events
+    // SAFETY: `NSObject` has no requirements for its subclasses, and the class has no `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = RefCell<Vec<Retained<NSURL>>>]
+    struct QuestionDelegate;
+
+    // SAFETY: the protocol has no requirements.
+    unsafe impl NSObjectProtocol for QuestionDelegate {}
+
+    // SAFETY: the signature of the method is the same as in the protocol.
+    unsafe impl NSApplicationDelegate for QuestionDelegate {
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
+            self.ivars().borrow_mut().extend(urls.iter());
+        }
+    }
+);
+
+impl QuestionDelegate {
+    /// Creates a delegate without addresses.
+    fn new(thread: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(thread).set_ivars(RefCell::default());
+        // SAFETY: `init` of `NSObject` has this signature.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Runs an action that shows a question during the setup.
+///
+/// - replaces the delegate of the event loop
+/// - runs the action and returns the delegate
+/// - passes the files that the system has opened to the delegate after the setup
+fn with_question_delegate<T>(thread: MainThreadMarker, action: impl FnOnce() -> T) -> T {
+    let application = NSApplication::sharedApplication(thread);
+    let previous = application.delegate();
+    let current = QuestionDelegate::new(thread);
+    application.setDelegate(Some(ProtocolObject::from_ref(&*current)));
+    let result = action();
+    application.setDelegate(previous.as_deref());
+    let urls = current.ivars().take();
+    if !urls.is_empty() {
+        run_on_main_loop(move || deliver(&urls));
+    }
+    result
+}
+
+/// Passes opened addresses to the delegate of the application.
+fn deliver(urls: &[Retained<NSURL>]) {
+    let Some(thread) = MainThreadMarker::new() else {
+        return;
+    };
+    let application = NSApplication::sharedApplication(thread);
+    if let Some(delegate) = application.delegate()
+        && delegate.respondsToSelector(sel!(application:openURLs:))
+    {
+        delegate.application_openURLs(&application, &NSArray::from_retained_slice(urls));
+    }
+}
+
+/// Runs an action on the main thread outside the handler of the event loop.
+fn run_on_main_loop(action: impl FnOnce() + Send + 'static) {
+    let Some(main) = CFRunLoop::main() else {
+        return;
+    };
+    let action = Cell::new(Some(action));
+    let block = RcBlock::new(move || {
+        if let Some(action) = action.take() {
+            action();
+        }
+    });
+    // SAFETY: the mode is a string, and the action can be sent to the main thread.
+    unsafe {
+        main.perform_block(
+            kCFRunLoopDefaultMode.map(|mode| mode.as_ref()),
+            Some(&block),
+        );
+    }
+    main.wake_up();
+}
+
 /// Shows a question and returns true if the user agrees.
 ///
+/// - returns nothing if the question is closed without an answer
 /// - puts the app in front of the other apps
 /// - assigns Return to the refusal and Command-Return to the consent
-fn ask(title: &str, text: &str, accept: &str, decline: &str) -> bool {
-    let Some(thread) = MainThreadMarker::new() else {
-        return false;
-    };
+fn ask(title: &str, text: &str, accept: &str, decline: &str) -> Option<bool> {
+    let thread = MainThreadMarker::new()?;
     let alert = create_alert(thread, title, text);
     alert.addButtonWithTitle(&NSString::from_str(decline));
     let button = alert.addButtonWithTitle(&NSString::from_str(accept));
     button.setKeyEquivalent(&NSString::from_str("\r"));
     button.setKeyEquivalentModifierMask(NSEventModifierFlags::Command);
-    alert.runModal() == NSAlertSecondButtonReturn
+    let answer = alert.runModal();
+    if answer == NSAlertSecondButtonReturn {
+        Some(true)
+    } else if answer == NSAlertFirstButtonReturn {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 /// Shows a message with a button that closes it.
@@ -341,14 +441,14 @@ fn activate_other_copy(app: &AppHandle) -> bool {
 
 /// Offers to move the app to the "Applications" folder if it runs from its disk image.
 ///
-/// Call it on the main thread before the app opens its files. If it returns true, the app has to
-/// exit, because another copy is running.
+/// Call it on the main thread in the setup, before the app creates its windows and opens its
+/// files. If it returns true, the app has to exit, because another copy is running.
 ///
 /// - returns false if the app does not run from a disk image or the user declines
 /// - brings the installed copy to the front if it is already running
 /// - otherwise copies the app and starts the copy
 pub fn move_to_applications(app: &AppHandle, language: &str) -> bool {
-    let Some(bundle) = current_bundle() else {
+    let (Some(bundle), Some(thread)) = (current_bundle(), MainThreadMarker::new()) else {
         return false;
     };
     let is_translocated = bundle.to_string_lossy().contains(TRANSLOCATION);
@@ -368,23 +468,28 @@ pub fn move_to_applications(app: &AppHandle, language: &str) -> bool {
     }
     let texts = texts(language);
     let fill = |text: &str| text.replace("{}", &app_name(app));
-    if !ask(
-        &fill(texts.move_title),
-        &fill(texts.move_text),
-        texts.move_button,
-        texts.not_now,
-    ) {
+    let is_accepted = with_question_delegate(thread, || {
+        ask(
+            &fill(texts.move_title),
+            &fill(texts.move_text),
+            texts.move_button,
+            texts.not_now,
+        )
+    });
+    if is_accepted != Some(true) {
         return false;
     }
     let result = install(&installer.bundle, Path::new("/Applications"))
         .and_then(|target| run("/usr/bin/open", &["-n".as_ref(), target.as_ref()]));
     if let Err(error) = &result {
         eprintln!("Failed to move the app: {}", error.0);
-        notify(
-            &fill(texts.move_title),
-            &fill(texts.move_failed),
-            texts.close,
-        );
+        with_question_delegate(thread, || {
+            notify(
+                &fill(texts.move_title),
+                &fill(texts.move_failed),
+                texts.close,
+            );
+        });
     }
     result.is_ok()
 }
@@ -421,14 +526,16 @@ pub fn offer_removal(app: &AppHandle, language: &str) {
             }
         };
         let name = app_name(&app);
-        let handle = app.clone();
-        let result = app.run_on_main_thread(move || {
+        run_on_main_loop(move || {
             let is_accepted = ask(
                 texts.trash_title,
                 &texts.trash_text.replace("{}", &name),
                 texts.trash_button,
                 texts.keep,
             );
+            let Some(is_accepted) = is_accepted else {
+                return;
+            };
             if !is_accepted {
                 let result = kept
                     .parent()
@@ -444,14 +551,11 @@ pub fn offer_removal(app: &AppHandle, language: &str) {
                     return;
                 };
                 eprintln!("Failed to remove the disk image: {}", error.0);
-                let _ = handle.run_on_main_thread(|| {
+                run_on_main_loop(|| {
                     notify(texts.trash_title, texts.trash_failed, texts.close);
                 });
             });
         });
-        if let Err(error) = result {
-            eprintln!("Failed to show the question: {error}");
-        }
     });
 }
 

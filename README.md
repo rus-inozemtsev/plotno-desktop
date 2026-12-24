@@ -15,7 +15,7 @@ Shared code of the plotno desktop apps: Dreva, Kolas, Skarb, Sontsa, Vada and Zn
 Add the library to `src-tauri/Cargo.toml`:
 
 ```toml
-plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.1" }
+plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.2" }
 ```
 
 ### Sign-in
@@ -39,6 +39,7 @@ let token = ACCOUNT.access_token()?;
 - The library deletes the refresh token only at the sign-out and when the auth service answers `invalid_grant`. After any other failure the user stays signed in.
 - `Error::SignedOut` tells the app to delete its own data about the user, such as the name and the email.
 - After an answer 401 of the service pass the rejected token to `expire_access_token` and repeat the request once.
+- An app that already has an access token passes it to `account::parse_user_id` and `request_profile_with`.
 - If the keychain does not accept a new refresh token, the library keeps it in memory and saves it later.
 
 The released apps use these names:
@@ -84,9 +85,13 @@ The released apps use these settings:
 
 ### Installation
 
-1. In the setup, before the app opens its files: if `installer::move_to_applications(app, language)` returns true, exit the process.
-2. After the window is shown, but not at the launch at login: `installer::offer_removal(app, language)`.
-3. Add `NSDownloadsFolderUsageDescription` to `Info.plist`.
+1. Create the windows at the end of the setup, not in `tauri.conf.json`: set `create` to `false` there or leave the list of windows empty. Tauri creates the windows of the configuration before the setup, so they would appear under the question.
+2. At the start of the setup, before the app opens its files: if `installer::move_to_applications(app, language)` returns true, exit the process.
+3. Then call `shortcuts::start`, and create the windows last.
+4. After the window is shown, but not at the launch at login: `installer::offer_removal(app, language)`.
+5. Add `NSDownloadsFolderUsageDescription` to `Info.plist`.
+
+If the app stays in its place after the first question, it then receives the files that the system opened during the question. If the app is moved, the new copy does not receive them. During the second question it works as usual.
 
 ## Languages
 
