@@ -1,0 +1,13 @@
+{
+  "name": "plotno-desktop",
+  "license": "LicenseRef-PolyForm-Strict-1.0.0-with-additional-permissions",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "cargo fmt --check && cargo clippy --all-targets -- -D warnings",
+    "prepare": "husky"
+  },
+  "devDependencies": {
+    "husky": "9.1.7"
+  }
+}
