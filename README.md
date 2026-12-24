@@ -15,7 +15,7 @@ Shared code of the plotno desktop apps: Dreva, Kolas, Skarb, Sontsa, Vada and Zn
 Add the library to `src-tauri/Cargo.toml`:
 
 ```toml
-plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.0" }
+plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.1" }
 ```
 
 ### Sign-in

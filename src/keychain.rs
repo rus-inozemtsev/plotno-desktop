@@ -1,9 +1,12 @@
 //! Refresh token in the keychain of macOS.
 //!
 //! @see https://docs.rs/security-framework/latest/security_framework/passwords/index.html
+//! @see https://docs.rs/security-framework/latest/security_framework/os/macos/passwords/fn.find_generic_password.html
+//! @see https://developer.apple.com/documentation/security/seckeychainitemdelete(_:)
 
-use security_framework::passwords::{
-    delete_generic_password, get_generic_password, set_generic_password,
+use security_framework::{
+    os::macos::passwords::find_generic_password,
+    passwords::{get_generic_password, set_generic_password},
 };
 
 use crate::error::Error;
@@ -26,10 +29,18 @@ pub fn store(service: &str, account: &str, token: &str) -> Result<(), Error> {
 }
 
 /// Deletes the token.
+///
+/// - deletes the item with the function that also accepts an item of an earlier version of the app
+/// - returns an error if the item still exists
 pub fn clear(service: &str, account: &str) -> Result<(), Error> {
-    match delete_generic_password(service, account) {
-        Err(error) if error.code() != NOT_FOUND => Err(Error::other(error)),
-        _ => Ok(()),
+    match find_generic_password(None, service, account) {
+        Ok((_, item)) => item.delete(),
+        Err(error) if error.code() == NOT_FOUND => return Ok(()),
+        Err(error) => return Err(Error::other(error)),
+    }
+    match load(service, account)? {
+        Some(_) => Err(Error::other("the keychain item is not deleted")),
+        None => Ok(()),
     }
 }
 
