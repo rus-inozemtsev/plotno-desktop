@@ -15,7 +15,7 @@ Shared code of the plotno desktop apps: Dreva, Kolas, Skarb, Sontsa, Vada and Zn
 Add the library to `src-tauri/Cargo.toml`:
 
 ```toml
-plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.2" }
+plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.3" }
 ```
 
 ### Sign-in
@@ -66,7 +66,7 @@ shortcuts::start(app, &SHORTCUTS)?;
 ```
 
 - Do not add `tauri-plugin-global-shortcut`: the library adds it.
-- The default shortcut is `⌃⌥⌘` with the key of the action.
+- The default shortcut is `⌃⌥⌘` with the key of the action. For other modifier keys write the whole shortcut in `key`, for example `shift+super+Digit8`.
 - The file is a JSON object with the ids of the actions as its keys. Do not change the ids and the name of the file in a released app.
 - An app that keeps other settings in the same file and changes them itself uses `Storage::Custom`.
 - After `change` update the menu of the app.

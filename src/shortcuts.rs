@@ -44,8 +44,8 @@ pub type Texts = BTreeMap<String, String>;
 pub struct Action {
     /// Id of the action. It is also the key in the file with the shortcuts.
     pub id: &'static str,
-    /// Code of the key that is used with Control, Option and Command until the user changes the
-    /// shortcut, for example `KeyL`.
+    /// Shortcut until the user changes it: the code of a key that is used with Control, Option and
+    /// Command, for example `KeyL`, or a whole shortcut, for example `shift+super+Digit8`.
     pub key: &'static str,
     /// Runs the action on the main thread.
     pub run: fn(&AppHandle),
@@ -160,6 +160,24 @@ fn to_texts(shortcuts: &Shortcuts) -> Texts {
         .collect()
 }
 
+impl Action {
+    /// Returns the shortcut that the action has until the user changes it.
+    ///
+    /// - reads a text with modifier keys as a whole shortcut
+    /// - adds the default modifier keys to the code of a key
+    fn default_shortcut(&self) -> Result<Shortcut, Error> {
+        let shortcut = if self.key.contains('+') {
+            self.key.parse().ok()
+        } else {
+            self.key
+                .parse()
+                .ok()
+                .map(|key: Code| Shortcut::new(Some(BASE_MODIFIERS), key))
+        };
+        shortcut.ok_or_else(|| Error::Failed(format!("unknown key {}", self.key)))
+    }
+}
+
 impl Options {
     /// Reads a shortcut from its text form, or returns nothing if the shortcut is not allowed.
     fn parse(&self, text: &str) -> Option<Shortcut> {
@@ -187,12 +205,8 @@ impl Options {
             }
         }
         for action in self.actions {
-            let key: Code = action
-                .key
-                .parse()
-                .map_err(|_| Error::Failed(format!("unknown key {}", action.key)))?;
+            let shortcut = action.default_shortcut()?;
             if !shortcuts.contains_key(action.id) {
-                let shortcut = Shortcut::new(Some(BASE_MODIFIERS), key);
                 add_unused(&mut shortcuts, action.id, shortcut);
             }
         }
@@ -476,6 +490,23 @@ mod tests {
         assert_eq!(to_label(shortcuts["show"]), "⌃⌥⌘Space");
         assert_eq!(shortcuts.len(), 2);
         assert_eq!(options.select(&to_texts(&shortcuts)).unwrap(), shortcuts);
+    }
+
+    #[test]
+    fn reads_default_shortcuts() {
+        let label = |key| {
+            let action = Action {
+                id: "shortcut",
+                key,
+                run: |_| {},
+            };
+            action.default_shortcut().map(to_label)
+        };
+        assert_eq!(label("KeyL").unwrap(), "⌃⌥⌘L");
+        assert_eq!(label("shift+super+Digit8").unwrap(), "⇧⌘8");
+        for key in ["L+", "shift+super", "Unknown"] {
+            assert!(label(key).is_err(), "{key}");
+        }
     }
 
     #[test]
