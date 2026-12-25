@@ -15,7 +15,7 @@ Shared code of the plotno desktop apps: Dreva, Kolas, Skarb, Sontsa, Vada and Zn
 Add the library to `src-tauri/Cargo.toml`:
 
 ```toml
-plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.1.3" }
+plotno-desktop = { git = "https://github.com/rus-inozemtsev/plotno-desktop", tag = "v0.2.0" }
 ```
 
 ### Sign-in
@@ -40,6 +40,7 @@ let token = ACCOUNT.access_token()?;
 - `Error::SignedOut` tells the app to delete its own data about the user, such as the name and the email.
 - After an answer 401 of the service pass the rejected token to `expire_access_token` and repeat the request once.
 - An app that already has an access token passes it to `account::parse_user_id` and `request_profile_with`.
+- `request_profile` returns the address of the avatar in `picture`. Without an avatar there is no such field. The address changes with every new avatar. Pass it to `request_avatar`, which returns nothing if the avatar was replaced or removed in the meantime. Keep the WebP picture next to the name and the email, and show the initials if there is no picture.
 - If the keychain does not accept a new refresh token, the library keeps it in memory and saves it later.
 
 The released apps use these names:

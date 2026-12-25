@@ -39,6 +39,9 @@ const EXPIRY_MARGIN: Duration = Duration::from_secs(120);
 /// Error code of the auth service about a grant that is not valid any more.
 const REJECTED_GRANT: &str = "invalid_grant";
 
+/// Largest accepted size of an avatar in bytes.
+const MAX_AVATAR_SIZE: u64 = 512 * 1024;
+
 /// Settings of the sign-in in an app.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
@@ -212,6 +215,32 @@ impl Account {
         match answer.status().as_u16() {
             200 => Ok(answer.body_mut().read_json()?),
             status => Err(Error::Failed(format!("profile status {status}"))),
+        }
+    }
+
+    /// Downloads the avatar of a user from the address in the description of the user.
+    ///
+    /// - accepts only an address of an avatar on the auth service
+    /// - does not follow redirects and does not send the access token
+    /// - returns a WebP picture of a limited size, or nothing if the avatar was replaced or removed
+    pub fn request_avatar(&self, address: &str) -> Result<Option<Vec<u8>>, Error> {
+        let folder =
+            Url::parse(&format!("{}/avatar/", self.options.auth_url)).map_err(Error::other)?;
+        let address = Url::parse(address).map_err(Error::other)?;
+        if address.origin() != folder.origin() || !address.path().starts_with(folder.path()) {
+            return Err(Error::Failed("avatar address of another service".into()));
+        }
+        let mut answer = CLIENT.get(address.as_str()).call()?;
+        match answer.status().as_u16() {
+            200 => Ok(Some(
+                answer
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_AVATAR_SIZE)
+                    .read_to_vec()?,
+            )),
+            404 => Ok(None),
+            status => Err(Error::Failed(format!("avatar status {status}"))),
         }
     }
 
@@ -562,12 +591,16 @@ mod tests {
                             answers.lock().unwrap().remove(0)
                         }
                         "/oauth2/userinfo" => (200, r#"{"name":"A","email":"a@b.c"}"#.into()),
+                        "/avatar/small" => (200, "picture".into()),
+                        "/avatar/large" => (200, "x".repeat(MAX_AVATAR_SIZE as usize + 1)),
+                        "/avatar/moved" => (302, String::new()),
+                        "/avatar/replaced" => (404, String::new()),
                         _ => (200, "{}".into()),
                     };
                     received.lock().unwrap().push(Received { path, form });
                     write!(
                         stream,
-                        "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                        "HTTP/1.1 {status} Status\r\nContent-Type: application/json\r\nLocation: /avatar/small\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                         answer.len()
                     )
                     .unwrap();
@@ -634,6 +667,33 @@ mod tests {
             });
             browser.unwrap().join().unwrap();
             result.map(|()| opened.unwrap())
+        }
+    }
+
+    #[test]
+    fn downloads_an_avatar_only_from_the_auth_service() {
+        let server = Server::start("avatar");
+        let auth_url = server.account.options.auth_url;
+        let request = |path: &str| {
+            let address = format!("{auth_url}{path}");
+            server.account.request_avatar(&address)
+        };
+        assert_eq!(request("/avatar/small").unwrap().unwrap(), b"picture");
+        assert_eq!(request("/avatar/replaced").unwrap(), None);
+        for path in ["/avatar/large", "/avatar/moved"] {
+            assert!(matches!(request(path), Err(Error::Failed(_))), "{path}");
+        }
+        assert_eq!(server.requests("/avatar/small").len(), 1);
+
+        assert!(request("/oauth2/userinfo").is_err());
+        assert!(request("/avatar/../oauth2/userinfo").is_err());
+        assert!(server.requests("/oauth2/userinfo").is_empty());
+        for address in [
+            "https://example.com/avatar/small",
+            "file:///avatar/small",
+            "",
+        ] {
+            assert!(server.account.request_avatar(address).is_err(), "{address}");
         }
     }
 

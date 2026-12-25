@@ -1,6 +1,6 @@
 [package]
 name = "plotno-desktop"
-version = "0.1.3"
+version = "0.2.0"
 description = "Shared code of the plotno desktop apps: the sign-in, the global shortcuts and the installation"
 edition = "2024"
 license = "LicenseRef-PolyForm-Strict-1.0.0-with-additional-permissions"
